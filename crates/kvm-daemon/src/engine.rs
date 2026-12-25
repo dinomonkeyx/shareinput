@@ -244,8 +244,12 @@ impl DaemonEngine {
         let (user_mode, is_elevated) = crate::diagnostics::detect_user_mode();
         let mut config = crate::config::load_config();
         // Apply persisted logging, process priority, & hot-path tuning immediately on startup.
-        crate::log_buffer::set_logging_enabled(config.logging_enabled);
-        crate::log_buffer::set_log_level(&config.log_level);
+        // Skip global log-level mutation in unit tests so parallel tests never race each other.
+        #[cfg(not(test))]
+        {
+            crate::log_buffer::set_logging_enabled(config.logging_enabled);
+            crate::log_buffer::set_log_level(&config.log_level);
+        }
         if config.high_priority_mode {
             let prio_detail = kvm_os::low_latency::apply_process_priority(true);
             info!(priority = %prio_detail, "enabled high CPU & GPU priority mode");
