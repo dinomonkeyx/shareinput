@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=shareinput
+GenericName=LAN KVM Input Sharing
+Comment=Low-latency LAN keyboard, mouse, and clipboard sharing by dinomonkeyx (Chiranjeeb Das)
+Exec=kvm-daemon
+Icon=com.dinomonkeyx.shareinput
+Terminal=false
+Categories=Utility;Network;
+NoDisplay=true

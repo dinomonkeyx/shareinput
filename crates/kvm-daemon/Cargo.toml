@@ -1,0 +1,43 @@
+[package]
+name = "kvm-daemon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "shareinput background daemon by dinomonkeyx (Chiranjeeb Das)"
+
+[[bin]]
+name = "kvm-daemon"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+kvm-proto = { workspace = true, features = ["std"] }
+kvm-net.workspace = true
+kvm-os.workspace = true
+rtrb.workspace = true
+tokio.workspace = true
+interprocess.workspace = true
+keyring-core.workspace = true
+getrandom.workspace = true
+rand_core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+zeroize.workspace = true
+zerocopy.workspace = true
+snow.workspace = true
+arboard.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-service.workspace = true
+windows-native-keyring-store.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+linux-keyutils-keyring-store.workspace = true
+arboard = { workspace = true, features = ["wayland-data-control"] }

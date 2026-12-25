@@ -1,0 +1,32 @@
+[Unit]
+Description=shareinput Headless Daemon (Encrypted LAN KVM by dinomonkeyx / Chiranjeeb Das)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/kvm-daemon
+Restart=on-failure
+RestartSec=2s
+Environment=RUST_LOG=info
+
+# Low-latency scheduling & socket QoS permissions without full root where possible
+AmbientCapabilities=CAP_NET_ADMIN CAP_SYS_NICE
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_SYS_NICE
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictRealtime=false
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallFilter=@system-service @network-io
+
+[Install]
+WantedBy=multi-user.target

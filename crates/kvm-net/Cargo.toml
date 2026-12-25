@@ -1,0 +1,31 @@
+[package]
+name = "kvm-net"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "shareinput dedicated hot-path UDP transport, QoS, and discovery"
+
+[lints]
+workspace = true
+
+[dependencies]
+kvm-proto = { workspace = true, features = ["std"] }
+zerocopy.workspace = true
+snow.workspace = true
+rtrb.workspace = true
+socket2.workspace = true
+tokio.workspace = true
+mdns-sd.workspace = true
+blake2.workspace = true
+getrandom.workspace = true
+rand_core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zeroize.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

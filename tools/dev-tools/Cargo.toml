@@ -1,0 +1,15 @@
+[package]
+name = "shareinput-tools"
+version = "1.0.0"
+edition = "2024"
+authors = ["dinomonkeyx (Chiranjeeb Das)"]
+license = "MIT OR Apache-2.0"
+description = "Pure-Rust developer tools for shareinput (PE Authenticode signer & icon asset generator)"
+
+[[bin]]
+name = "shareinput-tools"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+strip = "symbols"

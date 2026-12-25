@@ -1,0 +1,32 @@
+[package]
+name = "kvm-proto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "shareinput wire format, Noise_IKpsk2, CPace pairing, and IPC DTOs"
+
+[lints]
+workspace = true
+
+[features]
+default = ["std"]
+std = [
+    "snow/std",
+    "pakery-cpace/std",
+    "pakery-crypto/std",
+    "thiserror/std",
+    "dep:serde",
+]
+
+[dependencies]
+zerocopy.workspace = true
+snow.workspace = true
+pakery-cpace.workspace = true
+pakery-crypto.workspace = true
+blake2.workspace = true
+zeroize.workspace = true
+thiserror.workspace = true
+rand_core.workspace = true
+serde = { workspace = true, optional = true }

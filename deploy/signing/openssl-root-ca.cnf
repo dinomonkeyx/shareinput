@@ -1,0 +1,15 @@
+[req]
+distinguished_name = dn
+x509_extensions = v3_ca
+prompt = no
+
+[dn]
+CN = shareinput Root CA - dinomonkeyx (Chiranjeeb Das)
+O = shareinput
+OU = Root Certificate Authority
+
+[v3_ca]
+basicConstraints = critical, CA:TRUE, pathlen:0
+keyUsage = critical, keyCertSign, cRLSign
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid:always,issuer

@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0A1124"/>
+      <stop offset="100%" stop-color="#0F2242"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#818CF8"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+    <linearGradient id="leftScreen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2A3076"/>
+      <stop offset="100%" stop-color="#1A214E"/>
+    </linearGradient>
+    <linearGradient id="rightScreen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0E4E76"/>
+      <stop offset="100%" stop-color="#0B2E4E"/>
+    </linearGradient>
+    <linearGradient id="curGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#BAE6FD"/>
+    </linearGradient>
+    <radialGradient id="seamGlow" cx="50%" cy="48%" r="46%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Outer rounded squircle -->
+  <rect x="9" y="9" width="238" height="238" rx="55" fill="url(#bg)" stroke="url(#rim)" stroke-width="7.2"/>
+  <rect x="13" y="13" width="230" height="230" rx="51" fill="url(#seamGlow)"/>
+
+  <!-- Left desktop monitor -->
+  <rect x="32" y="76.8" width="89.6" height="84.5" rx="11.3" fill="url(#leftScreen)" stroke="#818CF8" stroke-width="6.6"/>
+  <rect x="41.2" y="88.3" width="71.2" height="11.3" rx="5.6" fill="#818CF8" opacity="0.38"/>
+  <rect x="70.7" y="160.5" width="12.3" height="19.5" rx="2.5" fill="#818CF8" opacity="0.9"/>
+  <rect x="54.3" y="176.9" width="45" height="9.7" rx="4.8" fill="#818CF8" opacity="0.9"/>
+
+  <!-- Right desktop monitor -->
+  <rect x="134.4" y="76.8" width="89.6" height="84.5" rx="11.3" fill="url(#rightScreen)" stroke="#38BDF8" stroke-width="6.6"/>
+  <rect x="143.6" y="88.3" width="71.2" height="11.3" rx="5.6" fill="#38BDF8" opacity="0.42"/>
+  <rect x="173.1" y="160.5" width="12.3" height="19.5" rx="2.5" fill="#38BDF8" opacity="0.9"/>
+  <rect x="156.7" y="176.9" width="45" height="9.7" rx="4.8" fill="#38BDF8" opacity="0.9"/>
+
+  <!-- Luminous seam -->
+  <rect x="125.2" y="69.1" width="5.6" height="99.8" rx="2.8" fill="#E0F2FE" opacity="0.92"/>
+
+  <!-- Speed trails -->
+  <line x1="55" y1="112.6" x2="96" y2="112.6" stroke="#A5F3FC" stroke-width="7.7" stroke-linecap="round" opacity="0.52"/>
+  <line x1="68" y1="129.3" x2="96" y2="129.3" stroke="#818CF8" stroke-width="6.6" stroke-linecap="round" opacity="0.48"/>
+
+  <!-- Mouse cursor bridging across the twin-monitor seam -->
+  <polygon points="120.1,96.5 120.1,179.7 138.8,161.8 152.6,189.9 166.9,183.3 152.6,155.1 178.2,155.1"
+           fill="#040918" opacity="0.65"/>
+  <polygon points="116.5,90.9 116.5,174.1 135.2,156.2 149.0,184.3 163.3,177.7 149.0,149.5 174.6,149.5"
+           fill="url(#curGrad)" stroke="#091024" stroke-width="9.5" stroke-linejoin="round" paint-order="stroke"/>
+</svg>

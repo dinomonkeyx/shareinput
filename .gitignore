@@ -1,0 +1,19 @@
+# Build & release artifacts
+target/
+/release/
+/dist/
+*.pdb
+*.log
+
+# Private signing keys & certificates (NEVER commit!)
+*.key
+*.pfx
+*.p12
+*.srl
+*.csr
+
+# OS / editor clutter
+.DS_Store
+Thumbs.db
+*.swp
+*~

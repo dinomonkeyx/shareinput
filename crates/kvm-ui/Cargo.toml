@@ -1,0 +1,45 @@
+[package]
+name = "kvm-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "shareinput — Low-latency LAN KVM by dinomonkeyx (Chiranjeeb Das)"
+
+[[bin]]
+name = "kvm-ui"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+kvm-proto = { workspace = true, features = ["std"] }
+kvm-os.workspace = true
+interprocess.workspace = true
+eframe.workspace = true
+egui.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+# Windows embeds `kvm-daemon` automatically when no standalone daemon is running,
+# so `kvm-ui.exe` works as a single standalone executable.
+[target.'cfg(windows)'.dependencies]
+kvm-daemon = { path = "../kvm-daemon" }
+tray-icon = { version = "=0.28.0" }
+
+# Linux uses KSNI D-Bus StatusNotifierItem backend to avoid GTK 3 / AppIndicator deps
+[target.'cfg(target_os = "linux")'.dependencies]
+tray-icon = { version = "=0.28.0", default-features = false, features = ["ksni"] }
+
+# macOS uses native AppKit NSStatusItem tray backend
+[target.'cfg(target_os = "macos")'.dependencies]
+tray-icon = { version = "=0.28.0" }
+
+# FreeBSD / other Unix targets fall back cleanly to KSNI tray backend
+[target.'cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))'.dependencies]
+tray-icon = { version = "=0.28.0", default-features = false, features = ["ksni"] }

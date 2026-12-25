@@ -1,0 +1,90 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/kvm-proto",
+    "crates/kvm-net",
+    "crates/kvm-os",
+    "crates/kvm-daemon",
+    "crates/kvm-ui",
+]
+exclude = ["tools/dev-tools"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.100.1"
+authors = ["dinomonkeyx (Chiranjeeb Das)"]
+license = "MIT OR Apache-2.0"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+aligned_fields_in_packed = "deny"
+invalid_runtime_symbol_definitions = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+dbg_macro = "deny"
+
+[workspace.dependencies]
+# Internal crates
+kvm-proto = { path = "crates/kvm-proto" }
+kvm-net = { path = "crates/kvm-net" }
+kvm-os = { path = "crates/kvm-os" }
+
+# Core protocol & crypto
+zerocopy = { version = "=0.8.66", features = ["derive"] }
+snow = { version = "=0.10.3", default-features = false, features = ["default-resolver", "use-curve25519", "use-chacha20poly1305", "use-blake2", "use-getrandom"] }
+pakery-cpace = { version = "=0.6.2", default-features = false }
+pakery-crypto = { version = "=0.6.2", default-features = false, features = ["ristretto255"] }
+blake2 = { version = "=0.11.0", default-features = false }
+zeroize = { version = "=1.9.2", default-features = false, features = ["derive"] }
+getrandom = { version = "=0.4.3", features = ["sys_rng"] }
+rand_core = "=0.10.1"
+
+# Networking, queues & runtime
+rtrb = "=0.4.1"
+socket2 = "=0.6.7"
+tokio = { version = "=1.55.0", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util", "signal"] }
+mdns-sd = "=0.23.1"
+
+# OS backends
+windows = { version = "=0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Networking_WinSock",
+    "Win32_NetworkManagement_QoS",
+    "Win32_System_Threading",
+    "Win32_UI_Input",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-service = "=0.8.1"
+reis = { version = "=0.7.1", features = ["tokio"] }
+ashpd = { version = "=0.14.3", default-features = false, features = ["tokio", "remote_desktop", "screencast", "input_capture"] }
+
+# IPC & credential storage
+interprocess = { version = "=2.4.11", features = ["tokio"] }
+keyring-core = { version = "=1.1.0", default-features = false }
+windows-native-keyring-store = { version = "=1.1.0", default-features = false }
+linux-keyutils-keyring-store = { version = "=1.0.0", default-features = false }
+
+# UI & tray
+eframe = "=0.38.1"
+egui = "=0.38.1"
+arboard = "=3.7.0"
+
+# Serialization, errors & telemetry
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+thiserror = { version = "=2.0.21", default-features = false }
+tracing = "=0.1.45"
+tracing-subscriber = { version = "=0.3.23", features = ["env-filter"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
