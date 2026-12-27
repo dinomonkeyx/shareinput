@@ -163,6 +163,7 @@ pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
 
+pub mod edge;
 pub mod low_latency;
 pub mod single_instance;
 

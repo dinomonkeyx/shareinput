@@ -5,6 +5,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/release"
+VER="1.0.1"
 mkdir -p "$OUT"
 
 TARGETS=(
@@ -32,11 +33,11 @@ for target in "${TARGETS[@]}"; do
                 RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --target "$target" -p kvm-ui
             fi
             arch="${target%%-*}"
-            cp "$ROOT/target/$target/release/kvm-ui.exe" "$OUT/ShareInput-1.0.0-windows-$arch.exe"
+            cp "$ROOT/target/$target/release/kvm-ui.exe" "$OUT/ShareInput-${VER}-windows-$arch.exe"
             if command -v openssl >/dev/null 2>&1 && [ -f "$ROOT/deploy/signing/shareinput-windows.key" ]; then
-                cargo run --release --manifest-path "$ROOT/tools/dev-tools/Cargo.toml" -- sign-pe "$OUT/ShareInput-1.0.0-windows-$arch.exe" || true
+                cargo run --release --manifest-path "$ROOT/tools/dev-tools/Cargo.toml" -- sign-pe "$OUT/ShareInput-${VER}-windows-$arch.exe" || true
             elif command -v osslsigncode >/dev/null 2>&1 && [ -f "$ROOT/deploy/signing/shareinput-windows.pfx" ]; then
-                "$ROOT/deploy/linux/sign-windows-exe.sh" "$OUT/ShareInput-1.0.0-windows-$arch.exe" || true
+                "$ROOT/deploy/linux/sign-windows-exe.sh" "$OUT/ShareInput-${VER}-windows-$arch.exe" || true
             fi
             ;;
         *-linux-gnu)
@@ -52,13 +53,13 @@ for target in "${TARGETS[@]}"; do
             fi
             arch="${target%%-*}"
             STAGE="$(mktemp -d)"
-            PKG="$STAGE/ShareInput-1.0.0-linux-$arch"
+            PKG="$STAGE/ShareInput-${VER}-linux-$arch"
             mkdir -p "$PKG"
             cp "$ROOT/target/$target/release/kvm-daemon" "$ROOT/target/$target/release/kvm-ui" "$PKG/"
             cp "$ROOT/deploy/linux/"*.desktop "$ROOT/deploy/linux/"*.sh "$ROOT/deploy/linux/lan-kvm.service" "$PKG/"
             cp "$ROOT/assets/shareinput.svg" "$ROOT/assets/shareinput.png" "$PKG/"
             cp "$ROOT/deploy/signing/shareinput-root-ca.crt" "$ROOT/deploy/signing/shareinput-linux.crt" "$ROOT/deploy/signing/shareinput-linux.pub.pem" "$PKG/"
-            tar -czf "$OUT/ShareInput-1.0.0-linux-$arch.tar.gz" -C "$STAGE" "ShareInput-1.0.0-linux-$arch"
+            tar -czf "$OUT/ShareInput-${VER}-linux-$arch.tar.gz" -C "$STAGE" "ShareInput-${VER}-linux-$arch"
             rm -rf "$STAGE"
             ;;
         *-apple-darwin)
@@ -69,19 +70,19 @@ for target in "${TARGETS[@]}"; do
             cargo build --release --target "$target" --workspace
             arch="${target%%-*}"
             STAGE="$(mktemp -d)"
-            PKG="$STAGE/ShareInput-1.0.0-macos-$arch"
+            PKG="$STAGE/ShareInput-${VER}-macos-$arch"
             mkdir -p "$PKG"
             cp "$ROOT/target/$target/release/kvm-daemon" "$ROOT/target/$target/release/kvm-ui" "$PKG/"
-            tar -czf "$OUT/ShareInput-1.0.0-macos-$arch.tar.gz" -C "$STAGE" "ShareInput-1.0.0-macos-$arch"
+            tar -czf "$OUT/ShareInput-${VER}-macos-$arch.tar.gz" -C "$STAGE" "ShareInput-${VER}-macos-$arch"
             rm -rf "$STAGE"
             ;;
     esac
 done
 
 echo "Updating SHA256SUMS.txt..."
-(cd "$OUT" && sha256sum ShareInput-1.0.0-* 2>/dev/null | grep -v '\.sig$' > SHA256SUMS.txt || true)
+(cd "$OUT" && sha256sum ShareInput-${VER}-* 2>/dev/null | grep -v '\.sig$' > SHA256SUMS.txt || true)
 if [ -f "$ROOT/deploy/signing/shareinput-linux.key" ]; then
-    for f in "$OUT"/ShareInput-1.0.0-* "$OUT/SHA256SUMS.txt"; do
+    for f in "$OUT"/ShareInput-${VER}-* "$OUT/SHA256SUMS.txt"; do
         [ -f "$f" ] || continue
         case "$f" in *.sig) continue ;; esac
         openssl dgst -sha256 -sign "$ROOT/deploy/signing/shareinput-linux.key" -out "$f.sig" "$f"

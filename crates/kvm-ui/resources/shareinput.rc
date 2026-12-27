@@ -1,8 +1,8 @@
 1 ICON "shareinput.ico"
 
 1 VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION 1,0,1,0
+PRODUCTVERSION 1,0,1,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -15,12 +15,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "dinomonkeyx (Chiranjeeb Das)\0"
             VALUE "FileDescription", "shareinput - Low-latency LAN KVM\0"
-            VALUE "FileVersion", "1.0.0\0"
+            VALUE "FileVersion", "1.0.1\0"
             VALUE "InternalName", "shareinput\0"
             VALUE "LegalCopyright", "Copyright (c) 2026 dinomonkeyx (Chiranjeeb Das)\0"
             VALUE "OriginalFilename", "ShareInput.exe\0"
             VALUE "ProductName", "shareinput\0"
-            VALUE "ProductVersion", "1.0.0\0"
+            VALUE "ProductVersion", "1.0.1\0"
         END
     END
     BLOCK "VarFileInfo"

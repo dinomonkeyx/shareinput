@@ -18,6 +18,7 @@ use kvm_net::discovery::{
     run_paired_beacon_loop, BeaconSeenEvent, LocalDiscoveryInfo, PairedBeaconPeer,
 };
 use kvm_net::hot_path::{create_input_rings, spawn_udp_worker_with_mode, HotPathStats, RawControlPacket};
+use kvm_os::edge::RemoteCursor;
 use kvm_os::{query_local_monitors, HeldKeysTracker, InputInjector, NormalizedInput};
 use kvm_proto::hid::{MOD_LALT, MOD_LCTRL, MOD_RALT, MOD_RCTRL};
 use kvm_proto::ipc::{ConnectionState, ScreenEdge};
@@ -812,76 +813,7 @@ fn run_daemon_internal(
         let mut last_synced_peer_addrs: Vec<(String, String)> = Vec::new();
 
         // Tracks virtual cursor on the remote PC so pushing back across the entry edge
-        // automatically returns input control to the local PC.
-        struct RemoteCursor {
-            entry_edge: ScreenEdge,
-            entered_at: std::time::Instant,
-            x: f64,
-            y: f64,
-            w: f64,
-            h: f64,
-        }
-        impl RemoteCursor {
-            fn enter(edge: ScreenEdge, w: u32, h: u32, seam_ratio: f32) -> Self {
-                let (wf, hf) = (f64::from(w.max(320)), f64::from(h.max(240)));
-                let r = f64::from(seam_ratio.clamp(0.001, 0.999));
-                // Place slightly inside the entry edge so micro-jitter on crossing never
-                // bounces straight back to LOCAL.
-                let inset = 8.0;
-                let (x, y) = match edge {
-                    ScreenEdge::Right => (inset, r * hf),
-                    ScreenEdge::Left => (wf - inset, r * hf),
-                    ScreenEdge::Bottom => (r * wf, inset),
-                    ScreenEdge::Top => (r * wf, hf - inset),
-                };
-                Self {
-                    entry_edge: edge,
-                    entered_at: std::time::Instant::now(),
-                    x,
-                    y,
-                    w: wf,
-                    h: hf,
-                }
-            }
-            fn return_seam_ratio(&self) -> f32 {
-                let r = match self.entry_edge {
-                    ScreenEdge::Left | ScreenEdge::Right => self.y / self.h.max(1.0),
-                    ScreenEdge::Top | ScreenEdge::Bottom => self.x / self.w.max(1.0),
-                };
-                r.clamp(0.001, 0.999) as f32
-            }
-            fn apply_delta(&mut self, dx: i32, dy: i32, locked: bool) -> bool {
-                self.x += f64::from(dx);
-                self.y += f64::from(dy);
-                if locked || self.entered_at.elapsed() < Duration::from_millis(120) {
-                    self.x = self.x.clamp(0.0, self.w);
-                    self.y = self.y.clamp(0.0, self.h);
-                    return false;
-                }
-                match self.entry_edge {
-                    ScreenEdge::Right => {
-                        self.x = self.x.min(self.w);
-                        self.y = self.y.clamp(0.0, self.h);
-                        self.x < -8.0
-                    }
-                    ScreenEdge::Left => {
-                        self.x = self.x.max(0.0);
-                        self.y = self.y.clamp(0.0, self.h);
-                        self.x > self.w + 8.0
-                    }
-                    ScreenEdge::Bottom => {
-                        self.x = self.x.clamp(0.0, self.w);
-                        self.y = self.y.min(self.h);
-                        self.y < -8.0
-                    }
-                    ScreenEdge::Top => {
-                        self.x = self.x.clamp(0.0, self.w);
-                        self.y = self.y.max(0.0);
-                        self.y > self.h + 8.0
-                    }
-                }
-            }
-        }
+        // automatically returns input control to the local PC without edge-jitter bounce.
         let mut remote_cursor: Option<RemoteCursor> = None;
         let mut logged_first_remote_input = false;
 
@@ -1373,28 +1305,31 @@ fn run_daemon_internal(
                                 }
                                 if let NormalizedInput::MouseRel { dx, dy, .. } = inp
                                     && let Some(rc) = remote_cursor.as_mut()
-                                    && rc.apply_delta(dx, dy, eng.screen_locked)
                                 {
-                                    let ret = rc.return_seam_ratio();
-                                    info!(edge = ?rc.entry_edge, seam_ratio = ret, "cursor crossed back over return edge; returning to LOCAL");
-                                    remote_cursor = None;
-                                    let _ = local_held.drain_all();
-                                    local_capture_active = false;
-                                    active_win_gen = None;
-                                    if let Some(rel) = eng.exit_remote() {
-                                        last_state = ConnectionState::Local;
-                                        let _ = tx_prod.push(rel);
-                                        if eng.send_immediate_hb {
-                                            eng.send_immediate_hb = false;
-                                            let hb = eng.make_heartbeat(local_held.digest());
-                                            if tx_prod.push(hb).is_err() {
-                                                send_targeted_heartbeats(&mut eng, local_held.digest());
+                                    let (pw, ph) = eng.active_peer_screen_size();
+                                    rc.update_bounds(pw, ph);
+                                    if rc.apply_delta(dx, dy, eng.screen_locked) {
+                                        let ret = rc.return_seam_ratio();
+                                        info!(edge = ?rc.entry_edge, seam_ratio = ret, "cursor crossed back over return edge; returning to LOCAL");
+                                        remote_cursor = None;
+                                        let _ = local_held.drain_all();
+                                        local_capture_active = false;
+                                        active_win_gen = None;
+                                        if let Some(rel) = eng.exit_remote() {
+                                            last_state = ConnectionState::Local;
+                                            let _ = tx_prod.push(rel);
+                                            if eng.send_immediate_hb {
+                                                eng.send_immediate_hb = false;
+                                                let hb = eng.make_heartbeat(local_held.digest());
+                                                if tx_prod.push(hb).is_err() {
+                                                    send_targeted_heartbeats(&mut eng, local_held.digest());
+                                                }
                                             }
+                                            hot_waker.wake();
                                         }
-                                        hot_waker.wake();
+                                        release_capture(&cap_ctrl, Some(ret));
+                                        continue;
                                     }
-                                    release_capture(&cap_ctrl, Some(ret));
-                                    continue;
                                 }
                                 let filtered_inp = match inp {
                                     NormalizedInput::MouseRel {

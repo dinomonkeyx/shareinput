@@ -74,6 +74,176 @@ unsafe extern "system" {
     fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
     fn GetWindowLongW(hwnd: *mut c_void, n_index: i32) -> i32;
     fn SetWindowLongW(hwnd: *mut c_void, n_index: i32, dw_new_long: i32) -> i32;
+    fn IsWindow(hwnd: *mut c_void) -> i32;
+    fn SetThreadDpiAwarenessContext(dpi_context: isize) -> isize;
+    fn GetRegisteredRawInputDevices(
+        p_raw_input_devices: *mut RAWINPUTDEVICE,
+        pui_num_devices: *mut u32,
+        cb_size: u32,
+    ) -> u32;
+    fn SetLayeredWindowAttributes(hwnd: *mut c_void, cr_key: u32, b_alpha: u8, dw_flags: u32) -> i32;
+}
+
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn OpenProcessToken(
+        process_handle: *mut c_void,
+        desired_access: u32,
+        token_handle: *mut *mut c_void,
+    ) -> i32;
+    fn GetTokenInformation(
+        token_handle: *mut c_void,
+        token_information_class: u32,
+        token_information: *mut c_void,
+        token_information_length: u32,
+        return_length: *mut u32,
+    ) -> i32;
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetCurrentProcess() -> *mut c_void;
+    fn CloseHandle(h_object: *mut c_void) -> i32;
+}
+
+const WS_EX_LAYERED_BITS: u32 = 0x0008_0000;
+const LWA_ALPHA_BITS: u32 = 0x0000_0002;
+const WM_ERASEBKGND_MSG: u32 = 0x0014;
+/// How long after our own `SendInput` cursor injection we ignore `GetCursorPos` edge triggers
+/// so a foreign cursor hitting Windows' border never self-triggers `do_activate` / warp-to-center.
+const FOREIGN_EDGE_SUPPRESS_MS: u64 = 80;
+
+fn is_process_elevated() -> bool {
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_ELEVATION: u32 = 20;
+    unsafe {
+        let mut token: *mut c_void = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 || token.is_null() {
+            return false;
+        }
+        let mut elevated: u32 = 0;
+        let mut ret_len: u32 = 0;
+        let ok = GetTokenInformation(
+            token,
+            TOKEN_ELEVATION,
+            (&mut elevated as *mut u32).cast(),
+            size_of::<u32>() as u32,
+            &mut ret_len,
+        );
+        let _ = CloseHandle(token);
+        ok != 0 && elevated != 0
+    }
+}
+
+const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
+const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE: isize = -3;
+const DPI_AWARENESS_CONTEXT_SYSTEM_AWARE: isize = -2;
+const WM_DISPLAYCHANGE: u32 = 0x007E;
+const SWP_FRAMECHANGED_BITS: u32 = 0x0020;
+const SWP_NOMOVE_BITS: u32 = 0x0002;
+const SWP_NOSIZE_BITS: u32 = 0x0001;
+const SWP_NOZORDER_BITS: u32 = 0x0004;
+const SWP_NOACTIVATE_BITS: u32 = 0x0010;
+const MOUSE_MOVE_ABSOLUTE_FLAG: u16 = 0x0001;
+
+/// Ensures the calling thread sees true physical screen pixels across all Win32 APIs
+/// (`EnumDisplayMonitors`, `GetCursorPos`, `SetCursorPos`, and `MSLLHOOKSTRUCT.pt`).
+/// Without this on DPI-scaled Windows 11 displays (125%/150%/200%), mixing logical
+/// `GetCursorPos` with physical `WH_MOUSE_LL` coordinates injects a massive constant
+/// offset on every mouse move and pins the cursor to a screen edge.
+fn enable_per_monitor_dpi_awareness() -> &'static str {
+    unsafe {
+        if SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) != 0 {
+            return "PER_MONITOR_AWARE_V2";
+        }
+        if SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE) != 0 {
+            return "PER_MONITOR_AWARE";
+        }
+        if SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE) != 0 {
+            return "SYSTEM_AWARE";
+        }
+    }
+    "UNCHANGED"
+}
+
+fn save_mouse_raw_input_registration() -> Option<RAWINPUTDEVICE> {
+    let sz = size_of::<RAWINPUTDEVICE>() as u32;
+    let mut count = 0u32;
+    let res = unsafe { GetRegisteredRawInputDevices(std::ptr::null_mut(), &mut count, sz) };
+    if res == u32::MAX || count == 0 || count > 64 {
+        return None;
+    }
+    let mut list: Vec<RAWINPUTDEVICE> = vec![unsafe { zeroed() }; count as usize];
+    let got = unsafe { GetRegisteredRawInputDevices(list.as_mut_ptr(), &mut count, sz) };
+    if got == u32::MAX {
+        return None;
+    }
+    list.truncate(got as usize);
+    list.into_iter().find(|d| {
+        d.usUsagePage == HID_USAGE_PAGE_GENERIC && d.usUsage == HID_USAGE_GENERIC_MOUSE
+    })
+}
+
+fn register_raw_mouse_for_hwnd(hwnd: HWND) -> bool {
+    let dev = [RAWINPUTDEVICE {
+        usUsagePage: HID_USAGE_PAGE_GENERIC,
+        usUsage: HID_USAGE_GENERIC_MOUSE,
+        // Use RIDEV_INPUTSINK (without RIDEV_NOLEGACY) so we receive true hardware
+        // relative deltas (lLastX/lLastY) while WH_MOUSE_LL cleanly handles suppression,
+        // clicks, wheels, and panic escapes with zero conflict with winit/eframe.
+        dwFlags: RIDEV_INPUTSINK,
+        hwndTarget: hwnd,
+    }];
+    match unsafe { RegisterRawInputDevices(&dev, size_of::<RAWINPUTDEVICE>() as u32) } {
+        Ok(()) => {
+            debug!(hwnd = ?hwnd.0, "registered WM_INPUT relative mouse capture (RIDEV_INPUTSINK)");
+            true
+        }
+        Err(err) => {
+            warn!(?err, "RegisterRawInputDevices(mouse) failed; using DPI-aware WH_MOUSE_LL fallback");
+            false
+        }
+    }
+}
+
+fn restore_mouse_raw_input_registration(prev: Option<RAWINPUTDEVICE>) {
+    let sz = size_of::<RAWINPUTDEVICE>() as u32;
+    if let Some(d) = prev {
+        let valid_target = d.hwndTarget.0.is_null() || unsafe { IsWindow(d.hwndTarget.0) } != 0;
+        if valid_target && unsafe { RegisterRawInputDevices(&[d], sz) }.is_ok() {
+            debug!(hwnd = ?d.hwndTarget.0, flags = ?d.dwFlags, "restored prior Raw Input mouse registration");
+            return;
+        }
+    }
+    let remove = [RAWINPUTDEVICE {
+        usUsagePage: HID_USAGE_PAGE_GENERIC,
+        usUsage: HID_USAGE_GENERIC_MOUSE,
+        dwFlags: RIDEV_REMOVE,
+        hwndTarget: HWND(std::ptr::null_mut()),
+    }];
+    let _ = unsafe { RegisterRawInputDevices(&remove, sz) };
+    debug!("unregistered WM_INPUT relative mouse capture");
+}
+
+#[inline]
+fn flush_window_exstyle(hwnd: HWND) {
+    let _ = unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            windows::Win32::UI::WindowsAndMessaging::SET_WINDOW_POS_FLAGS(
+                SWP_NOMOVE_BITS
+                    | SWP_NOSIZE_BITS
+                    | SWP_NOZORDER_BITS
+                    | SWP_NOACTIVATE_BITS
+                    | SWP_FRAMECHANGED_BITS,
+            ),
+        )
+    };
 }
 
 #[link(name = "kernel32")]
@@ -97,8 +267,9 @@ fn grab_capture_focus(hwnd: HWND) -> *mut c_void {
     unsafe {
         let ex = GetWindowLongW(target, GWL_EXSTYLE);
         SetWindowLongW(target, GWL_EXSTYLE, ex & !WS_EX_NOACTIVATE_BITS);
+        flush_window_exstyle(hwnd);
         let my_tid = GetCurrentThreadId();
-        let prev_tid = if !prev.is_null() && prev != target {
+        let prev_tid = if !prev.is_null() && prev != target && IsWindow(prev) != 0 {
             GetWindowThreadProcessId(prev, std::ptr::null_mut())
         } else {
             0
@@ -127,8 +298,9 @@ fn restore_capture_focus(hide_hwnd: HWND, prev: *mut c_void) {
         if !target.is_null() {
             let ex = GetWindowLongW(target, GWL_EXSTYLE);
             SetWindowLongW(target, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE_BITS);
+            flush_window_exstyle(hide_hwnd);
         }
-        if !prev.is_null() && prev != target {
+        if !prev.is_null() && prev != target && IsWindow(prev) != 0 {
             let my_tid = GetCurrentThreadId();
             let prev_tid = GetWindowThreadProcessId(prev, std::ptr::null_mut());
             let attached =
@@ -723,10 +895,10 @@ struct HookState {
     bound_max_y: i32,
     center_x: i32,
     center_y: i32,
-    ignore_warp_to: Option<(i32, i32)>,
-    ignore_warp_until: Option<std::time::Instant>,
+    warp_guard: Option<crate::edge::WarpGuard>,
     pending_recenter: bool,
     use_raw_mouse: bool,
+    raw_registered: bool,
     active: bool,
     kb_hook: HHOOK,
     mouse_hook: HHOOK,
@@ -961,42 +1133,68 @@ unsafe extern "system" fn ll_mouse_proc(
                 }
                 match msg {
                     WM_MOUSEMOVE => {
-                        // Swallow our own synthetic center warp AND ignore any pre-warp queued
-                        // edge moves during the short warp window so the remote cursor never
-                        // flashes/jumps on screen entry!
-                        if let Some((wx, wy)) = hs.ignore_warp_to {
-                            let still_valid = hs
-                                .ignore_warp_until
-                                .is_none_or(|until| std::time::Instant::now() < until);
-                            if !still_valid {
-                                debug!(wx, wy, x = ms.pt.x, y = ms.pt.y, "WH_MOUSE_LL step=warp-guard-expired");
-                                hs.ignore_warp_to = None;
-                                hs.ignore_warp_until = None;
-                            } else if (ms.pt.x - wx).abs() <= 4 && (ms.pt.y - wy).abs() <= 4 {
-                                debug!(wx, wy, x = ms.pt.x, y = ms.pt.y, "WH_MOUSE_LL step=synthetic-warp-matched");
-                                hs.anchor_x = ms.pt.x;
-                                hs.anchor_y = ms.pt.y;
-                                hs.ignore_warp_to = None;
-                                hs.ignore_warp_until = None;
-                                return true;
-                            } else if (ms.pt.x - wx).abs() > 160 || (ms.pt.y - wy).abs() > 160 {
-                                // Pre-warp queued move still near the screen edge; drop silently
-                                // while keeping the warp guard armed for the real warp event.
-                                debug!(wx, wy, x = ms.pt.x, y = ms.pt.y, "WH_MOUSE_LL step=prewarp-edge-move-dropped");
-                                return true;
-                            } else {
-                                debug!(wx, wy, x = ms.pt.x, y = ms.pt.y, "WH_MOUSE_LL step=warp-guard-released-by-delta");
-                                hs.ignore_warp_to = None;
-                                hs.ignore_warp_until = None;
+                        let now = std::time::Instant::now();
+                        // Swallow our own synthetic center warp and queued pre-warp edge moves
+                        // without ever swallowing fast genuine movements or DPI-scaled deltas.
+                        if let Some(guard) = hs.warp_guard {
+                            let (action, keep) = guard.evaluate((ms.pt.x, ms.pt.y), now);
+                            if !keep {
+                                hs.warp_guard = None;
+                            }
+                            match action {
+                                crate::edge::WarpCheck::ConsumeSyntheticWarp => {
+                                    debug!(x = ms.pt.x, y = ms.pt.y, "WH_MOUSE_LL step=synthetic-warp-matched");
+                                    hs.anchor_x = ms.pt.x;
+                                    hs.anchor_y = ms.pt.y;
+                                    return true;
+                                }
+                                crate::edge::WarpCheck::DropPreWarpEdgeMove => {
+                                    debug!(x = ms.pt.x, y = ms.pt.y, "WH_MOUSE_LL step=prewarp-edge-move-dropped");
+                                    return true;
+                                }
+                                crate::edge::WarpCheck::ForwardDelta => {}
                             }
                         }
-                        // Returning LRESULT(1) keeps the Windows cursor pinned at
-                        // `(anchor_x, anchor_y)`, so `ms.pt - anchor` yields exact relative
-                        // deltas in all 4 directions without moving Windows locally!
-                        let raw_dx = ms.pt.x - hs.anchor_x;
-                        let raw_dy = ms.pt.y - hs.anchor_y;
-                        let dx = raw_dx.clamp(-350, 350);
-                        let dy = raw_dy.clamp(-350, 350);
+
+                        // Primary path: WM_INPUT delivers true hardware relative deltas (lLastX,
+                        // lLastY) immune to DPI scaling, SetCursorPos lag, and edge clamping.
+                        // If WM_INPUT stops or never fires (RDP/VM/software pointer), fall back
+                        // seamlessly to DPI-aware WH_MOUSE_LL deltas with re-anchoring (zero jump).
+                        if hs.use_raw_mouse {
+                            let raw_stale = hs.last_raw_event_at.is_some_and(|t| {
+                                now.saturating_duration_since(t)
+                                    > std::time::Duration::from_millis(200)
+                            });
+                            if hs.raw_events_seen == 0 || raw_stale {
+                                hs.ll_moves_without_raw = hs.ll_moves_without_raw.saturating_add(1);
+                                if hs.ll_moves_without_raw >= 3 {
+                                    hs.use_raw_mouse = false;
+                                    hs.anchor_x = ms.pt.x;
+                                    hs.anchor_y = ms.pt.y;
+                                    hs.pending_recenter = true;
+                                    info!(
+                                        raw_events_seen = hs.raw_events_seen,
+                                        raw_stale,
+                                        x = ms.pt.x,
+                                        y = ms.pt.y,
+                                        "no recent WM_INPUT mouse packets; switching smoothly to WH_MOUSE_LL deltas"
+                                    );
+                                    return true;
+                                }
+                            } else {
+                                hs.ll_moves_without_raw = 0;
+                            }
+                            // WM_INPUT reads raw hardware relative counts straight from HID and
+                            // never needs SetCursorPos recentering loops (which cause flicker/jitter).
+                            return true;
+                        }
+
+                        // Fallback path (WH_MOUSE_LL): returning LRESULT(1) keeps the physical
+                        // cursor pinned at `(anchor_x, anchor_y)`, yielding exact relative deltas.
+                        let (dx, dy) = crate::edge::clamped_mouse_delta(
+                            (ms.pt.x, ms.pt.y),
+                            (hs.anchor_x, hs.anchor_y),
+                        );
                         if dx != 0 || dy != 0 {
                             hs.mouse_moves_sent = hs.mouse_moves_sent.saturating_add(1);
                             if !hs.logged_first_move {
@@ -1008,7 +1206,7 @@ unsafe extern "system" fn ll_mouse_proc(
                                     y = ms.pt.y,
                                     anchor_x = hs.anchor_x,
                                     anchor_y = hs.anchor_y,
-                                    "first local MouseRel delta redirected by WH_MOUSE_LL"
+                                    "first local MouseRel delta redirected by WH_MOUSE_LL fallback"
                                 );
                             } else if hs.mouse_moves_sent.is_multiple_of(250) {
                                 debug!(count = hs.mouse_moves_sent, dx, dy, "WH_MOUSE_LL MouseRel flow");
@@ -1222,10 +1420,10 @@ fn install_ll_hooks(
             bound_max_y,
             center_x,
             center_y,
-            ignore_warp_to: None,
-            ignore_warp_until: None,
+            warp_guard: None,
             pending_recenter: false,
             use_raw_mouse,
+            raw_registered: use_raw_mouse,
             active: true,
             kb_hook,
             mouse_hook,
@@ -1256,11 +1454,12 @@ fn uninstall_ll_hooks() {
 }
 
 static WIN_CAPTURE_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WIN_MONITORS_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Spawns a dedicated Windows capture thread using center-anchored `WH_MOUSE_LL` +
-/// `WH_KEYBOARD_LL` strictly while `REMOTE` (zero conflict with `winit`/`eframe`'s
-/// process-wide `RegisterRawInputDevices` registration, works identically on USB mice,
-/// laptop Precision Touchpads, VMs, and RDP).
+/// Spawns a dedicated Windows capture thread with Per-Monitor DPI Awareness V2,
+/// hardware-relative `WM_INPUT` (Raw Input) mouse deltas, automatic `WH_MOUSE_LL`
+/// fallback, multi-monitor outer-edge detection, and `WH_KEYBOARD_LL` redirection
+/// strictly while `REMOTE`.
 pub fn spawn_windows_capture_thread(
     cmd_rx: std::sync::mpsc::Receiver<WinCaptureCommand>,
     event_tx: tokio::sync::mpsc::UnboundedSender<WinCaptureEvent>,
@@ -1268,6 +1467,9 @@ pub fn spawn_windows_capture_thread(
     let _ = std::thread::Builder::new()
         .name("kvm-win-capture".into())
         .spawn(move || {
+            // Request Per-Monitor DPI Awareness V2 FIRST so EnumDisplayMonitors, GetCursorPos,
+            // SetCursorPos, and WH_MOUSE_LL MSLLHOOKSTRUCT.pt share identical physical pixels!
+            let dpi_mode = enable_per_monitor_dpi_awareness();
             // Request 1 ms timer resolution so edge polling sleeps accurately (not 15.6 ms).
             let _ = unsafe { timeBeginPeriod(1) };
 
@@ -1290,8 +1492,9 @@ pub fn spawn_windows_capture_thread(
             );
             info!(
                 session_id = ?crate::low_latency::windows_session_id(),
+                dpi_mode,
                 tag = %format!("0x{:X}", crate::SHAREINPUT_EXTRA_INFO_TAG),
-                "starting Windows capture thread (Raw Input + WH_KEYBOARD_LL + WH_MOUSE_LL with LOCAL/FOREIGN tagging)"
+                "starting Windows capture thread (PerMonitorV2 + Raw Input + WH_KEYBOARD_LL + WH_MOUSE_LL)"
             );
             RAW_TX.with(|cell| *cell.borrow_mut() = Some(event_tx.clone()));
 
@@ -1301,6 +1504,13 @@ pub fn spawn_windows_capture_thread(
                 wparam: WPARAM,
                 lparam: LPARAM,
             ) -> LRESULT {
+                if msg == WM_DISPLAYCHANGE {
+                    WIN_MONITORS_DIRTY.store(true, std::sync::atomic::Ordering::Release);
+                    return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+                }
+                if msg == WM_ERASEBKGND_MSG {
+                    return LRESULT(1);
+                }
                 if msg == WM_SETCURSOR {
                     if WIN_CAPTURE_ACTIVE.load(std::sync::atomic::Ordering::Acquire) {
                         let raw = BLANK_CURSOR.with(|cell| cell.get());
@@ -1347,14 +1557,12 @@ pub fn spawn_windows_capture_thread(
                                 } else {
                                     let m = unsafe { raw.data.mouse };
                                     // Track first Raw Input packet for diagnostics & skip absolute tablet coords.
-                                    let is_abs = (m.usFlags.0 & 0x0001) != 0;
+                                    let is_abs = (m.usFlags.0 & MOUSE_MOVE_ABSOLUTE_FLAG) != 0;
                                     RAW_TX.with(|cell| {
                                         if let Some(tx) = cell.borrow().as_ref() {
                                             let send_delta = WIN_HOOK_STATE.with(|hs| {
                                                 let mut guard = hs.borrow_mut();
-                                                let Some(s) = guard.as_mut() else {
-                                                    return false;
-                                                };
+                                                let s = guard.as_mut()?;
                                                 if s.raw_events_seen == 0 {
                                                     info!(
                                                         dw_size = raw.header.dwSize,
@@ -1368,29 +1576,41 @@ pub fn spawn_windows_capture_thread(
                                                         "first WM_INPUT mouse packet received"
                                                     );
                                                 }
-                                                if !s.active || !s.use_raw_mouse {
-                                                    return false;
+                                                if !s.active || !s.raw_registered {
+                                                    return None;
                                                 }
                                                 if is_abs {
-                                                    // Fall back to WH_MOUSE_LL deltas for absolute pointing devices.
-                                                    s.use_raw_mouse = false;
-                                                    warn!(us_flags = m.usFlags.0, "WM_INPUT reported MOUSE_MOVE_ABSOLUTE; switching to WH_MOUSE_LL deltas");
-                                                    return false;
+                                                    // Fall back cleanly to WH_MOUSE_LL deltas for absolute pointing devices.
+                                                    if s.use_raw_mouse {
+                                                        s.use_raw_mouse = false;
+                                                        s.pending_recenter = true;
+                                                        warn!(us_flags = m.usFlags.0, "WM_INPUT reported MOUSE_MOVE_ABSOLUTE; switching to WH_MOUSE_LL deltas");
+                                                    }
+                                                    return None;
                                                 }
                                                 if m.lLastX != 0 || m.lLastY != 0 {
+                                                    s.use_raw_mouse = true;
                                                     s.raw_events_seen = s.raw_events_seen.saturating_add(1);
                                                     s.last_raw_event_at = Some(std::time::Instant::now());
                                                     s.ll_moves_without_raw = 0;
-                                                    return true;
+                                                    let dx = m.lLastX.clamp(
+                                                        -crate::edge::MAX_MOUSE_DELTA_STEP,
+                                                        crate::edge::MAX_MOUSE_DELTA_STEP,
+                                                    );
+                                                    let dy = m.lLastY.clamp(
+                                                        -crate::edge::MAX_MOUSE_DELTA_STEP,
+                                                        crate::edge::MAX_MOUSE_DELTA_STEP,
+                                                    );
+                                                    return Some((dx, dy));
                                                 }
-                                                false
+                                                None
                                             });
-                                            if send_delta {
+                                            if let Some((dx, dy)) = send_delta {
                                                 crate::record_local_input();
                                                 let _ = tx.send(WinCaptureEvent::Input(
                                                     NormalizedInput::MouseRel {
-                                                        dx: m.lLastX,
-                                                        dy: m.lLastY,
+                                                        dx,
+                                                        dy,
                                                         wheel_x: 0,
                                                         wheel_y: 0,
                                                     },
@@ -1444,42 +1664,44 @@ pub fn spawn_windows_capture_thread(
                 }
             };
 
-            let monitors = enumerate_monitors();
-            info!(count = monitors.len(), ?monitors, "Windows monitors enumerated for capture");
+            let mut monitors = enumerate_monitors();
+            info!(count = monitors.len(), ?monitors, dpi_mode, "Windows monitors enumerated for capture");
             let _ = event_tx.send(WinCaptureEvent::MonitorsUpdated(monitors.clone()));
-            let primary = monitors
-                .iter()
-                .find(|m| m.is_primary)
-                .or_else(|| monitors.first())
-                .cloned()
-                .unwrap_or(MonitorRect {
-                    id: 0,
-                    name: "Primary".to_owned(),
-                    x: 0,
-                    y: 0,
-                    width: 1920,
-                    height: 1080,
-                    is_primary: true,
-                });
+            let fallback_primary = MonitorRect {
+                id: 0,
+                name: "Primary".to_owned(),
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                is_primary: true,
+            };
+            let pick_primary = |mons: &[MonitorRect]| -> MonitorRect {
+                mons.iter()
+                    .find(|m| m.is_primary)
+                    .or_else(|| mons.first())
+                    .cloned()
+                    .unwrap_or_else(|| fallback_primary.clone())
+            };
+            let mut active_mon = pick_primary(&monitors);
 
-            let center_x = primary.x + primary.width as i32 / 2;
-            let center_y = primary.y + primary.height as i32 / 2;
-            let max_x = primary.x + primary.width as i32 - 1;
-            let max_y = primary.y + primary.height as i32 - 1;
-
-            // Crash-safe cursor hider: 32x32 topmost popup with blank class cursor parked
-            // RIGHT AT the seam exit point first, then moved to the anchor so the visible
-            // cursor never flashes in the middle of the screen on entry.
+            // Crash-safe full-monitor invisible layered blank-cursor overlay (alpha = 1/255):
+            // receives WM_SETCURSOR hit-tests across every pixel of the active monitor so the
+            // Windows cursor vanishes immediately at its exit pixel and NEVER flashes/flickers
+            // back into view during fast moves or recentering (automatically restored on crash).
             let hide_hwnd = unsafe {
                 CreateWindowExW(
-                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                    WS_EX_TOPMOST
+                        | WS_EX_TOOLWINDOW
+                        | WS_EX_NOACTIVATE
+                        | WINDOW_EX_STYLE(WS_EX_LAYERED_BITS),
                     windows::core::PCWSTR(class_name.as_ptr()),
                     windows::core::PCWSTR(class_name.as_ptr()),
                     WS_POPUP,
-                    0,
-                    0,
-                    32,
-                    32,
+                    -32000,
+                    -32000,
+                    1,
+                    1,
                     None,
                     None,
                     None,
@@ -1487,58 +1709,54 @@ pub fn spawn_windows_capture_thread(
                 )
             }
             .ok();
-
-            let clamp_inside = |x: i32, y: i32| -> (i32, i32) {
-                (
-                    x.clamp(primary.x + 6, (max_x - 6).max(primary.x + 6)),
-                    y.clamp(primary.y + 6, (max_y - 6).max(primary.y + 6)),
-                )
-            };
+            if let Some(h) = hide_hwnd {
+                let _ = unsafe { SetLayeredWindowAttributes(h.0, 0, 1, LWA_ALPHA_BITS) };
+            }
+            let process_elevated = is_process_elevated();
+            info!(
+                process_elevated,
+                overlay_ready = hide_hwnd.is_some(),
+                "Windows cursor overlay initialized (full-monitor invisible layered surface)"
+            );
 
             let mut edges: Vec<ScreenEdge> = Vec::new();
             let mut enabled = true;
             let mut active = false;
             let mut use_raw_mouse = false;
+            let mut saved_raw_mouse: Option<RAWINPUTDEVICE> = None;
+            let mut raw_hook_installed = false;
             let mut awaiting_confirm_since: Option<std::time::Instant> = None;
-            let mut fallback_centered = false;
-            let mut last_released_at: Option<std::time::Instant> = None;
+            let mut last_release: Option<(ScreenEdge, std::time::Instant)> = None;
             let mut last_edge = ScreenEdge::Right;
-            let mut saved_pos = (center_x, center_y);
+            let mut saved_pos = crate::edge::monitor_center(&active_mon);
             let prev_fg_hwnd = std::cell::Cell::new(0isize);
             let mut activation_gen: u64 = 0;
             let mut msg = MSG::default();
 
-            let pos_for_return = |edge: ScreenEdge, seam_ratio: Option<f32>, fallback: (i32, i32)| -> (i32, i32) {
-                let Some(ratio) = seam_ratio else {
-                    return fallback;
-                };
-                let r = ratio.clamp(0.001, 0.999);
-                let inset = 12;
-                match edge {
-                    ScreenEdge::Right => (max_x - inset, primary.y + (r * primary.height as f32) as i32),
-                    ScreenEdge::Left => (primary.x + inset, primary.y + (r * primary.height as f32) as i32),
-                    ScreenEdge::Top => (primary.x + (r * primary.width as f32) as i32, primary.y + inset),
-                    ScreenEdge::Bottom => (primary.x + (r * primary.width as f32) as i32, max_y - inset),
-                }
-            };
-
             let do_release = |active: &mut bool,
                               use_raw: &mut bool,
+                              saved_raw_mouse: &mut Option<RAWINPUTDEVICE>,
+                              raw_hook_installed: &mut bool,
                               awaiting_confirm_since: &mut Option<std::time::Instant>,
-                              fallback_centered: &mut bool,
-                              last_released_at: &mut Option<std::time::Instant>,
+                              last_release: &mut Option<(ScreenEdge, std::time::Instant)>,
+                              last_edge: ScreenEdge,
                               cur_gen: u64,
                               target: (i32, i32),
                               notify_daemon: bool| {
-                // Always clear hooks and overlay window unconditionally so Windows
-                // input/cursor can never stay locked or hidden after a race or rapid switching!
+                // Always clear hooks, Raw Input, focus, and overlay window unconditionally so
+                // Windows input/cursor can never stay locked or hidden after a race or rapid switch!
                 let was_active = *active;
                 *active = false;
                 *use_raw = false;
                 *awaiting_confirm_since = None;
-                *fallback_centered = false;
                 WIN_CAPTURE_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
                 WIN_PANIC_ESCAPE.store(false, std::sync::atomic::Ordering::Release);
+                if *raw_hook_installed {
+                    restore_mouse_raw_input_registration(saved_raw_mouse.take());
+                    *raw_hook_installed = false;
+                } else {
+                    *saved_raw_mouse = None;
+                }
                 uninstall_ll_hooks();
                 if let Some(h) = hide_hwnd {
                     let prev_fg = prev_fg_hwnd.replace(0) as *mut c_void;
@@ -1559,11 +1777,11 @@ pub fn spawn_windows_capture_thread(
                     };
                 }
                 if was_active {
-                    *last_released_at = Some(std::time::Instant::now());
+                    *last_release = Some((last_edge, std::time::Instant::now()));
                     if let Err(err) = unsafe { SetCursorPos(target.0, target.1) } {
                         warn!(?target, ?err, "SetCursorPos failed on capture release");
                     }
-                    info!(?target, activation_gen = cur_gen, "Windows capture released (cursor restored, returned to LOCAL)");
+                    info!(?target, ?last_edge, activation_gen = cur_gen, "Windows capture released (cursor restored, returned to LOCAL)");
                     if notify_daemon {
                         let _ = event_tx.send(WinCaptureEvent::Deactivated { activation_gen: cur_gen });
                     }
@@ -1572,128 +1790,194 @@ pub fn spawn_windows_capture_thread(
 
             let do_activate = |active: &mut bool,
                                use_raw: &mut bool,
+                               saved_raw_mouse: &mut Option<RAWINPUTDEVICE>,
+                               raw_hook_installed: &mut bool,
                                awaiting_confirm_since: &mut Option<std::time::Instant>,
-                               fallback_centered: &mut bool,
                                saved_pos: &mut (i32, i32),
+                               active_mon: &mut MonitorRect,
+                               monitors: &[MonitorRect],
+                               hit_mon: Option<MonitorRect>,
                                reason: &str|
              -> Option<POINT> {
                 WIN_PANIC_ESCAPE.store(false, std::sync::atomic::Ordering::Release);
                 let mut pt = POINT::default();
                 let ok = unsafe { GetCursorPos(&mut pt) }.is_ok();
+                let mon = hit_mon
+                    .or_else(|| crate::edge::monitor_for_point(monitors, pt.x, pt.y))
+                    .unwrap_or_else(|| pick_primary(monitors));
+                let (center_x, center_y) = crate::edge::monitor_center(&mon);
+                let max_x = mon.x.saturating_add(mon.width.max(1) as i32 - 1);
+                let max_y = mon.y.saturating_add(mon.height.max(1) as i32 - 1);
+                *active_mon = mon.clone();
+
                 if ok {
-                    *saved_pos = clamp_inside(pt.x, pt.y);
+                    *saved_pos = crate::edge::clamp_inside_monitor(
+                        &mon,
+                        pt.x,
+                        pt.y,
+                        crate::edge::DEFAULT_RETURN_INSET_PX,
+                    );
                 } else {
                     let err = std::io::Error::last_os_error();
-                    warn!(%err, reason, "GetCursorPos failed during capture activate; using center");
+                    warn!(%err, reason, "GetCursorPos failed during capture activate; using monitor center");
                     pt = POINT { x: center_x, y: center_y };
+                    *saved_pos = (center_x, center_y);
                 }
+                let exit_pt = (pt.x, pt.y);
 
-                // Hide cursor right at the seam exit point FIRST so it never visibly snaps/flashes
-                // to the middle of the screen during activation!
-                debug!(reason, exit_x = pt.x, exit_y = pt.y, center_x, center_y, "do_activate step=hide-at-edge");
+                // Cover the entire active monitor with the invisible blank-cursor overlay FIRST
+                // so the cursor disappears instantaneously at the exact exit pixel with zero flash.
+                debug!(
+                    reason,
+                    exit_x = pt.x,
+                    exit_y = pt.y,
+                    center_x,
+                    center_y,
+                    process_elevated,
+                    mon = ?(mon.x, mon.y, mon.width, mon.height),
+                    "do_activate step=show-fullscreen-blank-overlay"
+                );
                 if let Some(h) = hide_hwnd {
                     let _ = unsafe {
                         SetWindowPos(
                             h,
                             Some(HWND_TOPMOST),
-                            pt.x - 16,
-                            pt.y - 16,
-                            32,
-                            32,
+                            mon.x,
+                            mon.y,
+                            mon.width.max(1) as i32,
+                            mon.height.max(1) as i32,
                             SWP_NOACTIVATE,
                         )
                     };
                     let _ = unsafe { ShowWindow(h, SW_SHOWNOACTIVATE) };
                 }
 
-                // Exclusive center-anchored WH_MOUSE_LL capture (zero Raw Input conflict with
-                // winit/eframe): pins & hides the Windows cursor at screen center while active
-                // so inputs control ONLY the remote PC without clicking/typing locally.
-                // Pre-existing KeyUp/ButtonUp pass through and Ctrl+Alt+Pause / double-tap
-                // ScrollLock always release immediately.
+                // Install hooks BEFORE SetCursorPos(center) so no click/key leaks during the warp.
+                // Start with Raw Input mouse registration (`RIDEV_INPUTSINK`, no `RIDEV_NOLEGACY`)
+                // for true hardware relative deltas immune to DPI scaling and edge clamping.
+                let bounds = (mon.x, mon.y, max_x, max_y, center_x, center_y);
+                if let Err(err) = install_ll_hooks(event_tx.clone(), center_x, center_y, bounds, false) {
+                    WIN_CAPTURE_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
+                    if let Some(h) = hide_hwnd {
+                        let _ = unsafe { ShowWindow(h, SW_HIDE) };
+                    }
+                    warn!(?err, reason, "failed to install Windows LL capture hooks");
+                    return None;
+                }
+
+                // Park physical cursor at monitor center once (hidden underneath the overlay) and
+                // verify it actually left the exit edge before trusting GetCursorPos as fallback anchor.
                 let (mut anchor_x, mut anchor_y) = (center_x, center_y);
-                let mut initial_warp = None;
+                let mut need_recenter_after = false;
                 if unsafe { SetCursorPos(center_x, center_y) }.is_ok() {
                     let mut actual = POINT { x: center_x, y: center_y };
                     if unsafe { GetCursorPos(&mut actual) }.is_ok() {
-                        anchor_x = actual.x;
-                        anchor_y = actual.y;
-                        initial_warp = Some((actual.x, actual.y));
+                        let dist_x = (actual.x - center_x).abs();
+                        let dist_y = (actual.y - center_y).abs();
+                        let tol_x = (mon.width as i32 / 4).max(32);
+                        let tol_y = (mon.height as i32 / 4).max(32);
+                        if dist_x <= tol_x && dist_y <= tol_y {
+                            anchor_x = actual.x;
+                            anchor_y = actual.y;
+                        } else {
+                            need_recenter_after = true;
+                            debug!(
+                                actual_x = actual.x,
+                                actual_y = actual.y,
+                                center_x,
+                                center_y,
+                                "do_activate step=cursor-not-settled-keeping-center-anchor"
+                            );
+                        }
                     }
                 } else {
-                    let mut actual = POINT { x: pt.x, y: pt.y };
-                    let _ = unsafe { GetCursorPos(&mut actual) };
-                    anchor_x = actual.x;
-                    anchor_y = actual.y;
+                    need_recenter_after = true;
                 }
-                if let Some(h) = hide_hwnd {
-                    let _ = unsafe {
-                        SetWindowPos(
-                            h,
-                            Some(HWND_TOPMOST),
-                            anchor_x - 16,
-                            anchor_y - 16,
-                            32,
-                            32,
-                            SWP_NOACTIVATE,
-                        )
-                    };
-                    let _ = unsafe { ShowWindow(h, SW_SHOWNOACTIVATE) };
+
+                // When running as Administrator, UIPI already permits WH_KEYBOARD_LL globally —
+                // skip stealing foreground focus to eliminate DWM/focus flicker on edge crossing.
+                if !process_elevated && let Some(h) = hide_hwnd {
                     prev_fg_hwnd.set(grab_capture_focus(h) as isize);
                 }
-                let bounds = (primary.x, primary.y, max_x, max_y, center_x, center_y);
-                match install_ll_hooks(event_tx.clone(), anchor_x, anchor_y, bounds, false) {
-                    Ok(()) => {
-                        if let Some(w) = initial_warp {
-                            WIN_HOOK_STATE.with(|hs| {
-                                if let Some(s) = hs.borrow_mut().as_mut() {
-                                    s.ignore_warp_to = Some(w);
-                                    s.ignore_warp_until = Some(
-                                        std::time::Instant::now()
-                                            + std::time::Duration::from_millis(100),
-                                    );
-                                }
-                            });
-                        }
-                        *active = true;
-                        *use_raw = false;
-                        *fallback_centered = true;
-                        *awaiting_confirm_since = Some(std::time::Instant::now());
-                        WIN_CAPTURE_ACTIVE.store(true, std::sync::atomic::Ordering::Release);
-                        info!(
-                            reason,
-                            anchor_x,
-                            anchor_y,
-                            primary = ?(primary.x, primary.y, primary.width, primary.height),
-                            "Windows exclusive center-anchored WH_MOUSE_LL capture active (local inputs redirected to remote PC)"
-                        );
-                        Some(pt)
+
+                *saved_raw_mouse = save_mouse_raw_input_registration();
+                let raw_ok = register_raw_mouse_for_hwnd(hwnd);
+                *raw_hook_installed = raw_ok;
+
+                WIN_HOOK_STATE.with(|hs| {
+                    if let Some(s) = hs.borrow_mut().as_mut() {
+                        s.anchor_x = anchor_x;
+                        s.anchor_y = anchor_y;
+                        s.use_raw_mouse = raw_ok;
+                        s.raw_registered = raw_ok;
+                        s.pending_recenter = need_recenter_after;
+                        s.warp_guard = Some(crate::edge::WarpGuard::arm(
+                            (anchor_x, anchor_y),
+                            Some(exit_pt),
+                            std::time::Instant::now(),
+                        ));
                     }
-                    Err(err) => {
-                        WIN_CAPTURE_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
-                        if let Some(h) = hide_hwnd {
-                            let _ = unsafe { ShowWindow(h, SW_HIDE) };
-                        }
-                        warn!(?err, reason, "failed to install Windows LL capture hooks");
-                        None
-                    }
-                }
+                });
+
+                *active = true;
+                *use_raw = raw_ok;
+                *awaiting_confirm_since = Some(std::time::Instant::now());
+                WIN_CAPTURE_ACTIVE.store(true, std::sync::atomic::Ordering::Release);
+                info!(
+                    reason,
+                    dpi_mode,
+                    raw_mouse = raw_ok,
+                    anchor_x,
+                    anchor_y,
+                    exit_pt = ?exit_pt,
+                    mon = ?(mon.x, mon.y, mon.width, mon.height),
+                    "Windows capture active (Raw Input primary + DPI-aware WH_MOUSE_LL fallback + WH_KEYBOARD_LL)"
+                );
+                Some(pt)
             };
 
             loop {
+                if WIN_MONITORS_DIRTY.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                    monitors = enumerate_monitors();
+                    info!(count = monitors.len(), ?monitors, "refreshed Windows monitors after WM_DISPLAYCHANGE");
+                    let _ = event_tx.send(WinCaptureEvent::MonitorsUpdated(monitors.clone()));
+                }
+
                 let mut disconnected = false;
                 loop {
                     match cmd_rx.try_recv() {
                         Ok(WinCaptureCommand::SetEdges(e)) => {
                             edges = e;
                             if edges.is_empty() {
-                                do_release(&mut active, &mut use_raw_mouse, &mut awaiting_confirm_since, &mut fallback_centered, &mut last_released_at, activation_gen, saved_pos, false);
+                                do_release(
+                                    &mut active,
+                                    &mut use_raw_mouse,
+                                    &mut saved_raw_mouse,
+                                    &mut raw_hook_installed,
+                                    &mut awaiting_confirm_since,
+                                    &mut last_release,
+                                    last_edge,
+                                    activation_gen,
+                                    saved_pos,
+                                    false,
+                                );
                             }
                         }
                         Ok(WinCaptureCommand::SetEnabled(en)) => {
                             enabled = en;
                             if !en {
-                                do_release(&mut active, &mut use_raw_mouse, &mut awaiting_confirm_since, &mut fallback_centered, &mut last_released_at, activation_gen, saved_pos, false);
+                                do_release(
+                                    &mut active,
+                                    &mut use_raw_mouse,
+                                    &mut saved_raw_mouse,
+                                    &mut raw_hook_installed,
+                                    &mut awaiting_confirm_since,
+                                    &mut last_release,
+                                    last_edge,
+                                    activation_gen,
+                                    saved_pos,
+                                    false,
+                                );
                             }
                         }
                         Ok(WinCaptureCommand::ConfirmActive { activation_gen: confirmed_gen }) => {
@@ -1714,7 +1998,20 @@ pub fn spawn_windows_capture_thread(
                             // just because `SetEdges` hasn't arrived yet.
                             if enabled && !active {
                                 activation_gen = activation_gen.wrapping_add(1).max(1);
-                                if do_activate(&mut active, &mut use_raw_mouse, &mut awaiting_confirm_since, &mut fallback_centered, &mut saved_pos, "manual").is_some() {
+                                if do_activate(
+                                    &mut active,
+                                    &mut use_raw_mouse,
+                                    &mut saved_raw_mouse,
+                                    &mut raw_hook_installed,
+                                    &mut awaiting_confirm_since,
+                                    &mut saved_pos,
+                                    &mut active_mon,
+                                    &monitors,
+                                    None,
+                                    "manual",
+                                )
+                                .is_some()
+                                {
                                     awaiting_confirm_since = None;
                                 } else {
                                     let _ = event_tx.send(WinCaptureEvent::ActivateFailed {
@@ -1730,8 +2027,25 @@ pub fn spawn_windows_capture_thread(
                             }
                         }
                         Ok(WinCaptureCommand::Release { seam_ratio }) => {
-                            let target = pos_for_return(last_edge, seam_ratio, saved_pos);
-                            do_release(&mut active, &mut use_raw_mouse, &mut awaiting_confirm_since, &mut fallback_centered, &mut last_released_at, activation_gen, target, false);
+                            let target = crate::edge::return_pos_for_monitor(
+                                &active_mon,
+                                last_edge,
+                                seam_ratio,
+                                saved_pos,
+                                crate::edge::DEFAULT_RETURN_INSET_PX,
+                            );
+                            do_release(
+                                &mut active,
+                                &mut use_raw_mouse,
+                                &mut saved_raw_mouse,
+                                &mut raw_hook_installed,
+                                &mut awaiting_confirm_since,
+                                &mut last_release,
+                                last_edge,
+                                activation_gen,
+                                target,
+                                false,
+                            );
                         }
                         Err(std::sync::mpsc::TryRecvError::Empty) => break,
                         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -1741,7 +2055,18 @@ pub fn spawn_windows_capture_thread(
                     }
                 }
                 if disconnected {
-                    do_release(&mut active, &mut use_raw_mouse, &mut awaiting_confirm_since, &mut fallback_centered, &mut last_released_at, activation_gen, saved_pos, false);
+                    do_release(
+                        &mut active,
+                        &mut use_raw_mouse,
+                        &mut saved_raw_mouse,
+                        &mut raw_hook_installed,
+                        &mut awaiting_confirm_since,
+                        &mut last_release,
+                        last_edge,
+                        activation_gen,
+                        saved_pos,
+                        false,
+                    );
                     if let Some(h) = hide_hwnd {
                         let _ = unsafe { DestroyWindow(h) };
                     }
@@ -1760,20 +2085,29 @@ pub fn spawn_windows_capture_thread(
                 }
 
                 if active {
-                    // Non-blocking mode: keep sharing local inputs even while receiving foreign input!
-                    // Safety net 1: local panic escape still releases capture cleanly on demand.
+                    // Safety net 1: local panic escape releases capture cleanly on demand.
                     if WIN_PANIC_ESCAPE.load(std::sync::atomic::Ordering::Acquire) {
                         warn!(activation_gen, "Windows local panic escape triggered; releasing capture");
-                        do_release(&mut active, &mut use_raw_mouse, &mut awaiting_confirm_since, &mut fallback_centered, &mut last_released_at, activation_gen, saved_pos, true);
+                        do_release(
+                            &mut active,
+                            &mut use_raw_mouse,
+                            &mut saved_raw_mouse,
+                            &mut raw_hook_installed,
+                            &mut awaiting_confirm_since,
+                            &mut last_release,
+                            last_edge,
+                            activation_gen,
+                            saved_pos,
+                            true,
+                        );
                         continue;
                     }
-                    // Safety net 2: if hook detected the local cursor pinned against a screen border,
-                    // silently step back to center (with `ignore_warp_to`) so moving further keeps
-                    // gliding smoothly across the foreign PC instead of sticking at the wall.
+                    // Only recenter in WH_MOUSE_LL fallback mode (never while Raw Input is active).
                     let need_recenter = WIN_HOOK_STATE.with(|hs| {
                         let mut g = hs.borrow_mut();
                         if let Some(s) = g.as_mut()
                             && s.active
+                            && !s.use_raw_mouse
                             && s.pending_recenter
                         {
                             s.pending_recenter = false;
@@ -1781,34 +2115,31 @@ pub fn spawn_windows_capture_thread(
                         }
                         false
                     });
-                    if need_recenter && unsafe { SetCursorPos(center_x, center_y) }.is_ok() {
-                        let mut actual = POINT { x: center_x, y: center_y };
-                        let _ = unsafe { GetCursorPos(&mut actual) };
-                        debug!(center_x, center_y, actual_x = actual.x, actual_y = actual.y, "Windows capture step=recenter-anchor");
-                        if let Some(h) = hide_hwnd {
-                            let _ = unsafe {
-                                SetWindowPos(
-                                    h,
-                                    Some(HWND_TOPMOST),
-                                    actual.x - 16,
-                                    actual.y - 16,
-                                    32,
-                                    32,
-                                    SWP_NOACTIVATE,
-                                )
+                    if need_recenter {
+                        let (cx, cy) = crate::edge::monitor_center(&active_mon);
+                        if unsafe { SetCursorPos(cx, cy) }.is_ok() {
+                            let mut actual = POINT { x: cx, y: cy };
+                            let _ = unsafe { GetCursorPos(&mut actual) };
+                            let tol_x = (active_mon.width as i32 / 4).max(32);
+                            let tol_y = (active_mon.height as i32 / 4).max(32);
+                            let (ax, ay) = if (actual.x - cx).abs() <= tol_x && (actual.y - cy).abs() <= tol_y {
+                                (actual.x, actual.y)
+                            } else {
+                                (cx, cy)
                             };
+                            debug!(cx, cy, ax, ay, "Windows capture step=recenter-anchor");
+                            WIN_HOOK_STATE.with(|hs| {
+                                if let Some(s) = hs.borrow_mut().as_mut() {
+                                    s.anchor_x = ax;
+                                    s.anchor_y = ay;
+                                    s.warp_guard = Some(crate::edge::WarpGuard::arm(
+                                        (ax, ay),
+                                        None,
+                                        std::time::Instant::now(),
+                                    ));
+                                }
+                            });
                         }
-                        WIN_HOOK_STATE.with(|hs| {
-                            if let Some(s) = hs.borrow_mut().as_mut() {
-                                s.anchor_x = actual.x;
-                                s.anchor_y = actual.y;
-                                s.ignore_warp_to = Some((actual.x, actual.y));
-                                s.ignore_warp_until = Some(
-                                    std::time::Instant::now()
-                                        + std::time::Duration::from_millis(100),
-                                );
-                            }
-                        });
                     }
                     // Safety net 3: if daemon never confirmed Activated within 500 ms, auto-release
                     // so Windows can NEVER get stuck with an invisible cursor and blocked mouse/keyboard.
@@ -1816,72 +2147,68 @@ pub fn spawn_windows_capture_thread(
                         .is_some_and(|t| t.elapsed() >= std::time::Duration::from_millis(500))
                     {
                         warn!(activation_gen, "Windows capture activation not confirmed by daemon within 500 ms; auto-releasing to restore cursor & input");
-                        do_release(&mut active, &mut use_raw_mouse, &mut awaiting_confirm_since, &mut fallback_centered, &mut last_released_at, activation_gen, saved_pos, true);
+                        do_release(
+                            &mut active,
+                            &mut use_raw_mouse,
+                            &mut saved_raw_mouse,
+                            &mut raw_hook_installed,
+                            &mut awaiting_confirm_since,
+                            &mut last_release,
+                            last_edge,
+                            activation_gen,
+                            saved_pos,
+                            true,
+                        );
                         continue;
                     }
-                    // Safety net 3: if hook thread auto-fell back from WM_INPUT -> WH_MOUSE_LL deltas,
-                    // recenter cursor & hide window so edge clamping doesn't block movement deltas.
-                    if !fallback_centered {
-                        let fell_back = WIN_HOOK_STATE.with(|hs| {
-                            hs.borrow().as_ref().is_some_and(|s| s.active && !s.use_raw_mouse)
-                        });
-                        if fell_back {
-                            fallback_centered = true;
-                            use_raw_mouse = false;
-                            let _ = unsafe { SetCursorPos(center_x, center_y) };
-                            if let Some(h) = hide_hwnd {
-                                let _ = unsafe {
-                                    SetWindowPos(h, Some(HWND_TOPMOST), center_x - 16, center_y - 16, 32, 32, SWP_NOACTIVATE)
-                                };
-                            }
-                            WIN_HOOK_STATE.with(|hs| {
-                                if let Some(s) = hs.borrow_mut().as_mut() {
-                                    s.anchor_x = center_x;
-                                    s.anchor_y = center_y;
-                                }
-                            });
-                        }
-                    }
-                    // Wake immediately on ANY keyboard/mouse hook message (< 20 µs) instead of
+                    // Wake immediately on ANY keyboard/mouse/raw-input message (< 20 us) instead of
                     // sleeping blindly, preventing Windows LowLevelHooksTimeout drops.
                     unsafe {
                         MsgWaitForMultipleObjects(0, std::ptr::null(), 0, 1, QS_ALLINPUT);
                     }
                 } else {
-                    // Unrestricted mode: allow edge activation freely without foreign/cooldown blocks!
-                    if enabled && !edges.is_empty() {
+                    // Do not let our OWN incoming foreign SendInput cursor movement hitting a
+                    // Windows screen border self-trigger `do_activate` (warp-to-center + double-REMOTE
+                    // flicker loop). Physical Windows mouse takeover stays unlocked the instant
+                    // foreign injection goes quiet for >= 80 ms.
+                    let foreign_cursor_moving = crate::ms_since_last_foreign_inject()
+                        .is_some_and(|ms| ms < FOREIGN_EDGE_SUPPRESS_MS);
+                    if enabled && !edges.is_empty() && !foreign_cursor_moving {
                         let mut pt = POINT::default();
-                        if unsafe { GetCursorPos(&mut pt) }.is_ok() {
-                            let hit = if edges.contains(&ScreenEdge::Right) && pt.x >= max_x {
-                                Some(ScreenEdge::Right)
-                            } else if edges.contains(&ScreenEdge::Left) && pt.x <= primary.x {
-                                Some(ScreenEdge::Left)
-                            } else if edges.contains(&ScreenEdge::Top) && pt.y <= primary.y {
-                                Some(ScreenEdge::Top)
-                            } else if edges.contains(&ScreenEdge::Bottom) && pt.y >= max_y {
-                                Some(ScreenEdge::Bottom)
-                            } else {
-                                None
-                            };
-                            if let Some(edge) = hit {
-                                activation_gen = activation_gen.wrapping_add(1).max(1);
-                                if let Some(entry_pt) = do_activate(&mut active, &mut use_raw_mouse, &mut awaiting_confirm_since, &mut fallback_centered, &mut saved_pos, "edge crossing") {
-                                    last_edge = edge;
-                                    let seam_ratio = match edge {
-                                        ScreenEdge::Left | ScreenEdge::Right => {
-                                            (entry_pt.y - primary.y) as f32 / primary.height.max(1) as f32
-                                        }
-                                        ScreenEdge::Top | ScreenEdge::Bottom => {
-                                            (entry_pt.x - primary.x) as f32 / primary.width.max(1) as f32
-                                        }
-                                    }
-                                    .clamp(0.002, 0.998);
-                                    let _ = event_tx.send(WinCaptureEvent::Activated {
-                                        activation_gen,
-                                        edge,
-                                        seam_ratio,
-                                    });
-                                }
+                        if unsafe { GetCursorPos(&mut pt) }.is_ok()
+                            && let Some((edge, hit_mon)) =
+                                crate::edge::outer_edge_hit(&monitors, pt.x, pt.y, &edges)
+                            && !crate::edge::in_same_edge_cooldown(
+                                last_release,
+                                edge,
+                                std::time::Instant::now(),
+                            )
+                        {
+                            activation_gen = activation_gen.wrapping_add(1).max(1);
+                            if let Some(entry_pt) = do_activate(
+                                &mut active,
+                                &mut use_raw_mouse,
+                                &mut saved_raw_mouse,
+                                &mut raw_hook_installed,
+                                &mut awaiting_confirm_since,
+                                &mut saved_pos,
+                                &mut active_mon,
+                                &monitors,
+                                Some(hit_mon.clone()),
+                                "edge crossing",
+                            ) {
+                                last_edge = edge;
+                                let seam_ratio = crate::edge::seam_ratio_for_monitor(
+                                    &hit_mon,
+                                    edge,
+                                    entry_pt.x,
+                                    entry_pt.y,
+                                );
+                                let _ = event_tx.send(WinCaptureEvent::Activated {
+                                    activation_gen,
+                                    edge,
+                                    seam_ratio,
+                                });
                             }
                         }
                     }

@@ -499,7 +499,7 @@ fn render_dashboard_view(
     if !state.daemon_running {
         ui.label("The shareinput background daemon is stopped. Click 'Start Daemon' above (or in the system tray menu) to enable cursor/keyboard/clipboard sharing and live diagnostics.");
         ui.add_space(6.0);
-        ui.small("shareinput v1.0.0 · Author: dinomonkeyx (Chiranjeeb Das)");
+        ui.small("shareinput v1.0.1 · Author: dinomonkeyx (Chiranjeeb Das)");
         return;
     }
 
@@ -872,7 +872,7 @@ fn render_dashboard_view(
 
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
-        ui.small("shareinput v1.0.0 · dinomonkeyx (Chiranjeeb Das)");
+        ui.small("shareinput v1.0.1 · dinomonkeyx (Chiranjeeb Das)");
         ui.separator();
         ui.hyperlink_to(
             egui::RichText::new("GitHub").small(),
@@ -2492,7 +2492,7 @@ fn render_settings_view(
     });
 
     section_card(ui, "About shareinput", |ui| {
-        ui.label("shareinput v1.0.0");
+        ui.label("shareinput v1.0.1");
         ui.label("Author: dinomonkeyx");
         ui.label("Author Name: Chiranjeeb Das");
         ui.label("Pure user-space Rust LAN KVM — Noise_IKpsk2 + ChaCha20-Poly1305 encryption, zero kernel drivers.");

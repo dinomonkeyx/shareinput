@@ -1423,11 +1423,15 @@ impl DaemonEngine {
     /// Builds an initial absolute pointer frame placing the peer's cursor right at the
     /// perpendicular `seam_ratio` (`0.001..=0.999`) along the entry edge with no artificial gap.
     pub fn initial_remote_entry_frame(&self, edge: ScreenEdge, seam_ratio: f32) -> InnerFrame {
-        let r = seam_ratio.clamp(0.001, 0.999) as f64;
+        let r = seam_ratio.clamp(0.002, 0.998) as f64;
         let max = u32::MAX as f64;
         let (pw, ph) = self.active_peer_screen_size();
-        let inset_x = (1.0 / pw.max(320) as f64).clamp(0.0005, 0.005);
-        let inset_y = (1.0 / ph.max(240) as f64).clamp(0.0005, 0.005);
+        // Enter ~10 px inside the peer's screen edge (matching `RemoteCursor::ENTRY_INSET_PX`)
+        // so the remote cursor never immediately triggers the peer's own return barrier.
+        let inset_x = (kvm_os::edge::RemoteCursor::ENTRY_INSET_PX / pw.max(320) as f64)
+            .clamp(0.002, 0.02);
+        let inset_y = (kvm_os::edge::RemoteCursor::ENTRY_INSET_PX / ph.max(240) as f64)
+            .clamp(0.002, 0.02);
         let (x_norm, y_norm) = match edge {
             ScreenEdge::Right => ((max * inset_x) as u32, (max * r) as u32),
             ScreenEdge::Left => ((max * (1.0 - inset_x)) as u32, (max * r) as u32),

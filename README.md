@@ -2,7 +2,7 @@
   <img src="assets/shareinput.svg" alt="shareinput logo" width="96" height="96" />
 </p>
 
-# shareinput v1.0.0
+# shareinput v1.0.1
 
 [![GitHub](https://img.shields.io/badge/GitHub-dinomonkeyx%2Fshareinput-181717?logo=github&logoColor=white)](https://github.com/dinomonkeyx/shareinput)
 [![Sponsor on GitHub](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/dinomonkeyx)
@@ -100,13 +100,13 @@ flowchart LR
 
 | Platform | Arch | File |
 | :--- | :--- | :--- |
-| Linux (AppImage) | `x86_64` | `ShareInput-1.0.0-x86_64.AppImage` |
-| Linux (Archive) | `x86_64` | `ShareInput-1.0.0-linux-x86_64.tar.gz` |
-| Linux (Archive) | `aarch64` | `ShareInput-1.0.0-linux-aarch64.tar.gz` |
-| Windows (EXE) | `x86_64` | `ShareInput-1.0.0-windows-x86_64.exe` |
-| Windows (ZIP) | `x86_64` | `ShareInput-1.0.0-windows-x86_64.zip` |
-| Windows (EXE) | `aarch64` | `ShareInput-1.0.0-windows-aarch64.exe` |
-| Windows (ZIP) | `aarch64` | `ShareInput-1.0.0-windows-aarch64.zip` |
+| Linux (AppImage) | `x86_64` | `ShareInput-1.0.1-x86_64.AppImage` |
+| Linux (Archive) | `x86_64` | `ShareInput-1.0.1-linux-x86_64.tar.gz` |
+| Linux (Archive) | `aarch64` | `ShareInput-1.0.1-linux-aarch64.tar.gz` |
+| Windows (EXE) | `x86_64` | `ShareInput-1.0.1-windows-x86_64.exe` |
+| Windows (ZIP) | `x86_64` | `ShareInput-1.0.1-windows-x86_64.zip` |
+| Windows (EXE) | `aarch64` | `ShareInput-1.0.1-windows-aarch64.exe` |
+| Windows (ZIP) | `aarch64` | `ShareInput-1.0.1-windows-aarch64.zip` |
 | macOS (CI) | `aarch64` / `x86_64` | Built via [release.yml](.github/workflows/release.yml) |
 
 Windows EXEs include embedded SHA-256 Authenticode signatures chaining to `shareinput Root CA`. Run `trust-publisher.bat` from the Windows `.zip` once to trust the publisher locally. Linux artifacts and `SHA256SUMS.txt` include detached OpenSSL signatures (`.sig`).
